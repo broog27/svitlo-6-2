@@ -188,13 +188,16 @@ def day_block(title, day, entry):
 
 def send_telegram(text):
     token = os.environ["TELEGRAM_BOT_TOKEN"].strip()
-    chat_id = os.environ["TELEGRAM_CHAT_ID"].strip()
-    resp = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
-        timeout=30,
-    )
-    resp.raise_for_status()
+    # Можна вказати кілька отримувачів через кому: 111,222
+    chat_ids = [c.strip() for c in os.environ["TELEGRAM_CHAT_ID"].split(",") if c.strip()]
+    for chat_id in chat_ids:
+        resp = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
+            timeout=30,
+        )
+        if not resp.ok:
+            print(f"Не вдалося надіслати одному з отримувачів: HTTP {resp.status_code}")
 
 
 def main():
