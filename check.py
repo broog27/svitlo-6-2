@@ -58,7 +58,7 @@ EXTRACT_JS = r"""
 
 def cell_status(cell):
     """Повертає стан двох півгодин: (перша, друга) або None для клітинки часу."""
-    for value in (cell["alt"], cell["label"], cell["text"]):
+    for value in (cell["label"], cell["alt"], cell["text"]):
         if value == "light-on":
             return (ON, ON)
         if value == "light-off":
@@ -73,6 +73,8 @@ def parse_grid(cells):
     """48 півгодинних слотів зі станами або None, якщо не вдалося розібрати."""
     halves = []
     for cell in cells:
+        if re.match(r"^\d{2} \d{2}\b", cell["text"]):
+            continue  # клітинка з часом, а не зі станом
         st = cell_status(cell)
         if st:
             halves.extend(st)
