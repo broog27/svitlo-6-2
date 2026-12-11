@@ -2,7 +2,7 @@ name: Графік відключень 6.2
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # кожні 15 хвилин
+    - cron: "*/5 * * * *"    # кожні 5 хвилин
   workflow_dispatch:          # кнопка ручного запуску
 
 permissions:
