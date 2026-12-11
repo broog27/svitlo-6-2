@@ -6,6 +6,8 @@
 Адреса береться із секретів ADDRESS_STREET та ADDRESS_HOUSE.
 """
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -186,24 +188,97 @@ def day_block(title, day, entry):
     return "\n".join(lines)
 
 
-def send_telegram(text):
+SUBS_FILE = Path(__file__).with_name("subscribers.enc")
+
+
+def _fernet():
+    # Ключ шифрування виводиться з токена бота, тож список підписників
+    # у публічному репозиторії ніхто сторонній прочитати не зможе.
+    from cryptography.fernet import Fernet
     token = os.environ["TELEGRAM_BOT_TOKEN"].strip()
-    # Можна вказати кілька отримувачів через кому: 111,222
-    chat_ids = [c.strip() for c in os.environ["TELEGRAM_CHAT_ID"].split(",") if c.strip()]
-    for chat_id in chat_ids:
-        resp = requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
-            timeout=30,
-        )
-        if not resp.ok:
-            print(f"Не вдалося надіслати одному з отримувачів: HTTP {resp.status_code}")
+    key = base64.urlsafe_b64encode(hashlib.sha256(("svitlo:" + token).encode()).digest())
+    return Fernet(key)
+
+
+def load_subs():
+    owner = [c.strip() for c in os.environ.get("TELEGRAM_CHAT_ID", "").split(",") if c.strip()]
+    data = {"ids": [], "offset": 0}
+    if SUBS_FILE.exists():
+        try:
+            data = json.loads(_fernet().decrypt(SUBS_FILE.read_bytes()))
+        except Exception as exc:
+            print("Не вдалося прочитати список підписників:", type(exc).__name__)
+    for c in owner:
+        if c not in data["ids"]:
+            data["ids"].append(c)
+    return data
+
+
+def save_subs(data):
+    SUBS_FILE.write_bytes(_fernet().encrypt(json.dumps(data).encode()))
+
+
+def tg(method, **params):
+    token = os.environ["TELEGRAM_BOT_TOKEN"].strip()
+    return requests.post(f"https://api.telegram.org/bot{token}/{method}", json=params, timeout=30)
+
+
+def send_one(chat_id, text):
+    resp = tg("sendMessage", chat_id=chat_id, text=text, disable_web_page_preview=True)
+    if not resp.ok:
+        print(f"Не вдалося надіслати одному з отримувачів: HTTP {resp.status_code}")
+    return resp.ok
+
+
+def process_updates(subs):
+    """Обробляє /start і /stop. Повертає список нових підписників."""
+    params = {"timeout": 0, "allowed_updates": ["message"]}
+    if subs["offset"]:
+        params["offset"] = subs["offset"] + 1
+    resp = tg("getUpdates", **params)
+    if not resp.ok:
+        print("getUpdates: HTTP", resp.status_code)
+        return []
+    joined = []
+    for upd in resp.json().get("result", []):
+        subs["offset"] = max(subs["offset"], upd["update_id"])
+        msg = upd.get("message") or {}
+        chat = msg.get("chat") or {}
+        if chat.get("type") != "private":
+            continue
+        cid = str(chat["id"])
+        text = (msg.get("text") or "").strip().lower()
+        if text.startswith("/start"):
+            if cid not in subs["ids"]:
+                subs["ids"].append(cid)
+                joined.append(cid)
+        elif text.startswith("/stop"):
+            if cid in subs["ids"]:
+                subs["ids"].remove(cid)
+                send_one(cid, "🔕 Ви відписалися від графіків. Щоб підписатися знову, надішліть /start")
+    print(f"Підписників: {len(subs['ids'])}, нових: {len(joined)}")
+    return joined
+
+
+def build_message(days, today, current, notes):
+    queue = next((v["queue"] for v in current.values() if v.get("queue")), "?")
+    parts = [
+        f"⚡ {CITY_NAME}, черга {queue}",
+        day_block("Сьогодні", days[0], current.get(days[0].isoformat())),
+        day_block("Завтра", days[1], current.get(days[1].isoformat())),
+    ]
+    if notes:
+        parts.append("\n".join(f"ℹ️ {n}" for n in notes))
+    return "\n\n".join(parts)
 
 
 def main():
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
     today = datetime.now(KYIV).date()
     days = [today, today + timedelta(days=1)]
+
+    subs = load_subs()
+    joined = process_updates(subs)
 
     current = fetch()
 
@@ -221,19 +296,22 @@ def main():
             changes.append(f"Змінився графік на {when} (було: {describe(old)})")
 
     if changes:
-        queue = next((v["queue"] for v in current.values() if v.get("queue")), "?")
-        parts = [
-            f"⚡ {CITY_NAME}, черга {queue}",
-            day_block("Сьогодні", days[0], current.get(days[0].isoformat())),
-            day_block("Завтра", days[1], current.get(days[1].isoformat())),
-            "\n".join(f"ℹ️ {c}" for c in changes),
-        ]
-        send_telegram("\n\n".join(parts))
+        text = build_message(days, today, current, changes)
+        for cid in subs["ids"]:
+            if cid not in joined:
+                send_one(cid, text)
         print("Надіслано:", "; ".join(changes))
     else:
         print("Змін немає")
 
-    state.update(current)
+    for cid in joined:
+        send_one(cid, build_message(days, today, current, [
+            "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться. Відписатися: /stop"
+        ]))
+
+    save_subs(subs)
+    if current:
+        state.update(current)
     cutoff = (today - timedelta(days=1)).isoformat()
     state = {k: v for k, v in sorted(state.items()) if k >= cutoff}
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
