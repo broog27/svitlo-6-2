@@ -83,7 +83,20 @@ def describe(value):
 
 
 def label(day):
-    return f"{DAYS[day.weekday()]}, {day.strftime('%d.%m')}"
+    return f"{DAYS[day.weekday()]} {day.strftime('%d.%m')}"
+
+
+def day_block(title, day, value):
+    lines = [f"📅 {title}, {label(day)}"]
+    if value is None:
+        lines.append("⏳ Немає даних")
+    elif value == NOT_PUBLISHED:
+        lines.append("⏳ Графік ще не опублікований")
+    elif not value:
+        lines.append("✅ Відключень немає")
+    else:
+        lines += [f"🔴 {s} – {e}" for s, e in value]
+    return "\n".join(lines)
 
 
 def send_telegram(text):
@@ -112,19 +125,20 @@ def main():
         if value is None or value == NOT_PUBLISHED:
             continue  # немає даних — нічого не повідомляємо
         old = state.get(key)
+        when = "сьогодні" if day == today else "завтра"
         if old is None:
-            changes.append(f"з'явився графік на {label(day)}")
+            changes.append(f"З'явився графік на {when}")
         elif old != value:
-            changes.append(f"змінився графік на {label(day)} (було: {describe(old)})")
+            changes.append(f"Змінився графік на {when} (було: {describe(old)})")
 
     if changes:
-        lines = [
-            f"⚡ Графік відключень, {CITY}, черга {QUEUE}",
-            f"Сьогодні ({label(days[0])}): {describe(current[days[0].isoformat()])}",
-            f"Завтра ({label(days[1])}): {describe(current[days[1].isoformat()])}",
-            "Що змінилось: " + "; ".join(changes),
+        parts = [
+            f"⚡ {CITY}, черга {QUEUE}",
+            day_block("Сьогодні", days[0], current[days[0].isoformat()]),
+            day_block("Завтра", days[1], current[days[1].isoformat()]),
+            "\n".join(f"ℹ️ {c}" for c in changes),
         ]
-        send_telegram("\n".join(lines))
+        send_telegram("\n\n".join(parts))
         print("Надіслано:", "; ".join(changes))
     else:
         print("Змін немає")
