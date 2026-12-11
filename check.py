@@ -123,7 +123,6 @@ def main():
             f"Сьогодні ({label(days[0])}): {describe(current[days[0].isoformat()])}",
             f"Завтра ({label(days[1])}): {describe(current[days[1].isoformat()])}",
             "Що змінилось: " + "; ".join(changes),
-            "Джерело: " + URL.format(date=days[0].isoformat()),
         ]
         send_telegram("\n".join(lines))
         print("Надіслано:", "; ".join(changes))
