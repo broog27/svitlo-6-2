@@ -1,8 +1,9 @@
-"""Перевіряє графік відключень для підчерги 6.2 (Тернопільобленерго)
-і пише в Telegram тільки тоді, коли з'явилася нова інформація.
+"""Перевіряє графік відключень за адресою на офіційному порталі
+Тернопільобленерго (poweron.toe.com.ua) і пише в Telegram тільки тоді,
+коли з'явилася нова інформація.
 
-Джерело: bezsvitla.com.ua (бере дані з сайту Тернопільобленерго).
 Запускається з GitHub Actions кожні 15 хвилин.
+Адреса береться із секретів ADDRESS_STREET та ADDRESS_HOUSE.
 """
 
 import json
@@ -14,93 +15,172 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
-from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright
 
-QUEUE = "6.2"
-QUEUE_SLUG = "cherha-6-2"
-CITY = "Заліщики"
+PORTAL = "https://poweron.toe.com.ua/"
+CITY_QUERY = "Заліщики"
+CITY_OPTION = "Заліщицька ОТГ"
+CITY_NAME = "Заліщики"
 KYIV = ZoneInfo("Europe/Kyiv")
-URL = "https://bezsvitla.com.ua/ternopilska-oblast/grafik-na-{date}"
 STATE_FILE = Path(__file__).with_name("state.json")
-
-NOT_PUBLISHED = "not_published"
 DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
 
-INTERVAL_RE = re.compile(
-    r"(\d{1,2}:\d{2})\s*[–—-]\s*(\d{1,2}:\d{2})\s*(Є світло|Без світла)"
-)
+ON, OFF, MAYBE = "on", "off", "maybe"
+HALF_CODE = {"0": ON, "1": OFF, "10": MAYBE}
+
+# Збирає з кожного графіка: дату, чергу і стан кожної години
+EXTRACT_JS = r"""
+() => {
+  const out = [];
+  for (const grid of document.querySelectorAll('[role="grid"]')) {
+    let box = grid.parentElement, date = null, queue = null;
+    while (box && !date) {
+      const m = box.innerText.match(/(\d{2}\.\d{2}\.\d{4})/);
+      const q = box.innerText.match(/Черга\s*([\d.]+)/);
+      if (m) { date = m[1]; queue = q ? q[1] : null; }
+      box = box.parentElement;
+    }
+    const cells = [];
+    for (const c of grid.querySelectorAll('[role="gridcell"]')) {
+      const img = c.querySelector('img');
+      cells.push({
+        label: c.getAttribute('aria-label') || c.getAttribute('title') || '',
+        alt: img ? (img.getAttribute('alt') || '') : '',
+        text: (c.innerText || '').replace(/\s+/g, ' ').trim(),
+      });
+    }
+    out.push({date, queue, cells});
+  }
+  return out;
+}
+"""
 
 
-def fetch_schedule(date_str):
-    """Повертає список відключень [["06:30", "08:00"], ...],
-    NOT_PUBLISHED, або None, якщо сторінку не вдалося прочитати."""
-    try:
-        resp = requests.get(
-            URL.format(date=date_str),
-            headers={"User-Agent": "svitlo-6-2-checker (personal use)"},
-            timeout=30,
-        )
-    except requests.RequestException as exc:
-        print(f"{date_str}: помилка запиту: {exc}")
+def cell_status(cell):
+    """Повертає стан двох півгодин: (перша, друга) або None для клітинки часу."""
+    for value in (cell["alt"], cell["label"], cell["text"]):
+        if value == "light-on":
+            return (ON, ON)
+        if value == "light-off":
+            return (OFF, OFF)
+        m = re.search(r"(\d{1,2}):00\s*-\s*(\d+)/(\d+)", value or "")
+        if m and m.group(2) in HALF_CODE and m.group(3) in HALF_CODE:
+            return (HALF_CODE[m.group(2)], HALF_CODE[m.group(3)])
+    return None
+
+
+def parse_grid(cells):
+    """48 півгодинних слотів зі станами або None, якщо не вдалося розібрати."""
+    halves = []
+    for cell in cells:
+        st = cell_status(cell)
+        if st:
+            halves.extend(st)
+    if len(halves) != 48:
+        print(f"Не вдалося розібрати графік: {len(halves)} півгодин замість 48")
+        print("Приклад клітинок:", cells[:4])
         return None
-    if resp.status_code != 200:
-        print(f"{date_str}: HTTP {resp.status_code}")
-        return None
+    return halves
 
-    soup = BeautifulSoup(resp.text, "html.parser")
 
-    # Картка потрібної підчерги: <article> з посиланням на /cherha-6-2
-    article = None
-    for link in soup.find_all("a", href=re.compile(rf"/{QUEUE_SLUG}(?:$|[/?#])")):
-        article = link.find_parent("article")
-        if article is not None:
-            break
-    if article is None:
-        if "ще не опублікований" in soup.get_text(" "):
-            print(f"{date_str}: графік ще не опублікований")
-            return NOT_PUBLISHED
-        print(f"{date_str}: картку черги {QUEUE} не знайдено")
-        return None
+def hhmm(slot):
+    return "24:00" if slot >= 48 else f"{slot // 2:02d}:{'30' if slot % 2 else '00'}"
 
-    # Іконки «Є світло» / «Без світла» перетворюємо на текст
-    for tag in article.find_all(True):
-        label = tag.get("alt") or tag.get("aria-label") or tag.get("title")
-        if label in ("Є світло", "Без світла"):
-            tag.replace_with(f" {label} ")
 
-    text = " ".join(article.get_text(" ").split())
-    intervals = INTERVAL_RE.findall(text)
-    if not intervals:
-        print(f"{date_str}: не знайдено інтервалів у картці")
-        return None
-
-    result = [[start, end] for start, end, status in intervals if status == "Без світла"]
-    print(f"{date_str}: черга {QUEUE}: {describe(result)}")
+def outages(halves):
+    """Список відключень: [початок, кінець, можливо_з, можливо_до]."""
+    result = []
+    i = 0
+    while i < 48:
+        if halves[i] != OFF:
+            i += 1
+            continue
+        start = i
+        while i < 48 and halves[i] == OFF:
+            i += 1
+        end = i
+        ms = start
+        while ms > 0 and halves[ms - 1] == MAYBE:
+            ms -= 1
+        me = end
+        while me < 48 and halves[me] == MAYBE:
+            me += 1
+        result.append([hhmm(start), hhmm(end), hhmm(ms), hhmm(me)])
     return result
 
 
-def describe(value):
-    if value == NOT_PUBLISHED or value is None:
-        return "графік ще не опублікований"
-    if not value:
-        return "відключень немає"
-    return ", ".join(f"{s}–{e}" for s, e in value)
+def fetch():
+    street = os.environ["ADDRESS_STREET"].strip()
+    house = os.environ["ADDRESS_HOUSE"].strip()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(locale="uk-UA")
+        page.goto(PORTAL, wait_until="networkidle", timeout=60000)
+
+        boxes = page.get_by_role("combobox")
+        boxes.nth(0).click()
+        boxes.nth(0).type(CITY_QUERY, delay=80)
+        page.get_by_role("option").filter(has_text=CITY_OPTION).first.click()
+
+        boxes.nth(1).click()
+        boxes.nth(1).type(street, delay=80)
+        page.get_by_role("option").filter(has_text=street).first.click()
+
+        boxes.nth(2).click()
+        boxes.nth(2).type(re.match(r"\d+", house).group(0), delay=80)
+        page.get_by_role("option").filter(
+            has_text=re.compile(rf"^\s*{re.escape(house)}\s*$")
+        ).first.click()
+
+        page.get_by_role("button", name="Знайти").click()
+        try:
+            page.wait_for_selector('[role="grid"]', timeout=30000)
+        except Exception:
+            text = page.inner_text("body")
+            browser.close()
+            if "не застосовуються графіки" in text:
+                print("Графіки за адресою не застосовуються")
+                return {}
+            raise
+        page.wait_for_timeout(1500)
+        raw = page.evaluate(EXTRACT_JS)
+        browser.close()
+
+    result = {}
+    for item in raw:
+        if not item["date"]:
+            continue
+        halves = parse_grid(item["cells"])
+        if halves is None:
+            continue
+        key = datetime.strptime(item["date"], "%d.%m.%Y").date().isoformat()
+        result[key] = {"queue": item["queue"], "outages": outages(halves)}
+        print(f"{key}: черга {item['queue']}: {result[key]['outages'] or 'без відключень'}")
+    return result
 
 
 def label(day):
     return f"{DAYS[day.weekday()]} {day.strftime('%d.%m')}"
 
 
-def day_block(title, day, value):
+def describe(entry):
+    if not entry or not entry["outages"]:
+        return "без відключень"
+    return ", ".join(f"{s}–{e}" for s, e, _, _ in entry["outages"])
+
+
+def day_block(title, day, entry):
     lines = [f"📅 {title}, {label(day)}"]
-    if value is None:
-        lines.append("⏳ Немає даних")
-    elif value == NOT_PUBLISHED:
+    if entry is None:
         lines.append("⏳ Графік ще не опублікований")
-    elif not value:
+    elif not entry["outages"]:
         lines.append("✅ Відключень немає")
     else:
-        lines += [f"🔴 {s} – {e}" for s, e in value]
+        for s, e, ms, me in entry["outages"]:
+            line = f"🔴 {s} – {e}"
+            if (ms, me) != (s, e):
+                line += f"  (можливо {ms} – {me})"
+            lines.append(line)
     return "\n".join(lines)
 
 
@@ -117,30 +197,30 @@ def send_telegram(text):
 
 def main():
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
-
     today = datetime.now(KYIV).date()
     days = [today, today + timedelta(days=1)]
 
-    current = {}
+    current = fetch()
+
     changes = []
     for day in days:
         key = day.isoformat()
-        value = fetch_schedule(key)
-        current[key] = value
-        if value is None or value == NOT_PUBLISHED:
-            continue  # немає даних — нічого не повідомляємо
+        new = current.get(key)
+        if new is None:
+            continue
         old = state.get(key)
         when = "сьогодні" if day == today else "завтра"
-        if old is None:
+        if not isinstance(old, dict):
             changes.append(f"З'явився графік на {when}")
-        elif old != value:
+        elif old != new:
             changes.append(f"Змінився графік на {when} (було: {describe(old)})")
 
     if changes:
+        queue = next((v["queue"] for v in current.values() if v.get("queue")), "?")
         parts = [
-            f"⚡ {CITY}, черга {QUEUE}",
-            day_block("Сьогодні", days[0], current[days[0].isoformat()]),
-            day_block("Завтра", days[1], current[days[1].isoformat()]),
+            f"⚡ {CITY_NAME}, черга {queue}",
+            day_block("Сьогодні", days[0], current.get(days[0].isoformat())),
+            day_block("Завтра", days[1], current.get(days[1].isoformat())),
             "\n".join(f"ℹ️ {c}" for c in changes),
         ]
         send_telegram("\n\n".join(parts))
@@ -148,10 +228,7 @@ def main():
     else:
         print("Змін немає")
 
-    # Оновлюємо стан тільки для дат з опублікованим графіком
-    for key, value in current.items():
-        if value is not None and value != NOT_PUBLISHED:
-            state[key] = value
+    state.update(current)
     cutoff = (today - timedelta(days=1)).isoformat()
     state = {k: v for k, v in sorted(state.items()) if k >= cutoff}
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
@@ -161,5 +238,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:  # не валимо workflow через тимчасову помилку
-        print("Помилка:", exc)
+        print("Помилка:", type(exc).__name__, exc)
         sys.exit(0)

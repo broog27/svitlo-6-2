@@ -15,7 +15,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
 
@@ -24,12 +24,16 @@ jobs:
           python-version: "3.12"
 
       - name: Встановити залежності
-        run: pip install requests beautifulsoup4
+        run: |
+          pip install requests playwright
+          python -m playwright install --with-deps chromium
 
       - name: Перевірити графік
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ADDRESS_STREET: ${{ secrets.ADDRESS_STREET }}
+          ADDRESS_HOUSE: ${{ secrets.ADDRESS_HOUSE }}
         run: python check.py
 
       - name: Зберегти стан
