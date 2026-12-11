@@ -1,0 +1,43 @@
+name: Графік відключень 6.2
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # кожні 15 хвилин
+  workflow_dispatch:          # кнопка ручного запуску
+
+permissions:
+  contents: write             # щоб зберігати state.json
+
+concurrency:
+  group: svitlo-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Встановити залежності
+        run: pip install requests beautifulsoup4
+
+      - name: Перевірити графік
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python check.py
+
+      - name: Зберегти стан
+        run: |
+          if ! git diff --quiet state.json; then
+            git config user.name "svitlo-bot"
+            git config user.email "svitlo-bot@users.noreply.github.com"
+            git add state.json
+            git commit -m "Оновлено стан графіка"
+            git push
+          fi
