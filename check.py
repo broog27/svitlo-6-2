@@ -49,13 +49,16 @@ def fetch_schedule(date_str):
 
     soup = BeautifulSoup(resp.text, "html.parser")
 
-    if "ще не опублікований" in soup.get_text(" "):
-        return NOT_PUBLISHED
-
     # Картка потрібної підчерги: <article> з посиланням на /cherha-6-2
-    link = soup.find("a", href=re.compile(rf"/{QUEUE_SLUG}(?:$|[/?#])"))
-    article = link.find_parent("article") if link else None
+    article = None
+    for link in soup.find_all("a", href=re.compile(rf"/{QUEUE_SLUG}(?:$|[/?#])")):
+        article = link.find_parent("article")
+        if article is not None:
+            break
     if article is None:
+        if "ще не опублікований" in soup.get_text(" "):
+            print(f"{date_str}: графік ще не опублікований")
+            return NOT_PUBLISHED
         print(f"{date_str}: картку черги {QUEUE} не знайдено")
         return None
 
@@ -71,7 +74,9 @@ def fetch_schedule(date_str):
         print(f"{date_str}: не знайдено інтервалів у картці")
         return None
 
-    return [[start, end] for start, end, status in intervals if status == "Без світла"]
+    result = [[start, end] for start, end, status in intervals if status == "Без світла"]
+    print(f"{date_str}: черга {QUEUE}: {describe(result)}")
+    return result
 
 
 def describe(value):
