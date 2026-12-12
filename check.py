@@ -265,8 +265,10 @@ def build_message(days, today, current, notes):
     parts = [
         f"⚡ {CITY_NAME}, черга {queue}",
         day_block("Сьогодні", days[0], current.get(days[0].isoformat())),
-        day_block("Завтра", days[1], current.get(days[1].isoformat())),
     ]
+    tomorrow = current.get(days[1].isoformat())
+    if tomorrow is not None:  # графік на завтра показуємо, лише коли він уже є
+        parts.append(day_block("Завтра", days[1], tomorrow))
     if notes:
         parts.append("\n".join(f"ℹ️ {n}" for n in notes))
     return "\n\n".join(parts)
