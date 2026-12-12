@@ -260,17 +260,32 @@ def process_updates(subs):
     return joined
 
 
-def build_message(days, today, current, notes):
+def build_message(days, today, current, notes, force=False):
+    """Текст повідомлення або None, якщо показувати нічого.
+    Сьогоднішні відключення, які вже минули, не показуємо."""
     queue = next((v["queue"] for v in current.values() if v.get("queue")), "?")
-    parts = [
-        f"⚡ {CITY_NAME}, черга {queue}",
-        day_block("Сьогодні", days[0], current.get(days[0].isoformat())),
-    ]
+    now = datetime.now(KYIV).strftime("%H:%M")
+    blocks = []
+
+    entry = current.get(days[0].isoformat())
+    if entry:
+        left = [o for o in entry["outages"] if o[3] > now]
+        if left:
+            blocks.append(day_block("Сьогодні", days[0], {**entry, "outages": left}))
+
     tomorrow = current.get(days[1].isoformat())
     if tomorrow is not None:  # графік на завтра показуємо, лише коли він уже є
-        parts.append(day_block("Завтра", days[1], tomorrow))
-    if notes:
-        parts.append("\n".join(f"ℹ️ {n}" for n in notes))
+        blocks.append(day_block("Завтра", days[1], tomorrow))
+
+    shown = [n for n in notes if ("на сьогодні" not in n) or any(b.startswith("📅 Сьогодні") for b in blocks)]
+    if not blocks:
+        if not force:
+            return None
+        blocks.append("✅ Сьогодні більше відключень немає, графіка на завтра ще немає")
+
+    parts = [f"⚡ {CITY_NAME}, черга {queue}"] + blocks
+    if shown:
+        parts.append("\n".join(f"ℹ️ {n}" for n in shown))
     return "\n\n".join(parts)
 
 
@@ -297,19 +312,19 @@ def main():
         elif old != new:
             changes.append(f"Змінився графік на {when} (було: {describe(old)})")
 
-    if changes:
-        text = build_message(days, today, current, changes)
+    text = build_message(days, today, current, changes) if changes else None
+    if text:
         for cid in subs["ids"]:
             if cid not in joined:
                 send_one(cid, text)
         print("Надіслано:", "; ".join(changes))
     else:
-        print("Змін немає")
+        print("Нових змін для показу немає" if changes else "Змін немає")
 
     for cid in joined:
         send_one(cid, build_message(days, today, current, [
             "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться. Відписатися: /stop"
-        ]))
+        ], force=True))
 
     save_subs(subs)
     if current:
