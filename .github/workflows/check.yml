@@ -1,12 +1,14 @@
 name: Графік відключень 6.2
 
+# GitHub часто запускає розклад із запізненням до години,
+# тому кожен запуск сам перевіряє графік кожні 5 хвилин протягом ~55 хвилин.
 on:
   schedule:
-    - cron: "*/5 * * * *"    # кожні 5 хвилин
-  workflow_dispatch:          # кнопка ручного запуску
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
 
 permissions:
-  contents: write             # щоб зберігати state.json
+  contents: write
 
 concurrency:
   group: svitlo-check
@@ -15,7 +17,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
 
@@ -28,20 +30,24 @@ jobs:
           pip install requests playwright cryptography
           python -m playwright install --with-deps chromium
 
-      - name: Перевірити графік
+      - name: Перевіряти графік кожні 5 хвилин
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ADDRESS_STREET: ${{ secrets.ADDRESS_STREET }}
           ADDRESS_HOUSE: ${{ secrets.ADDRESS_HOUSE }}
-        run: python check.py
-
-      - name: Зберегти стан
         run: |
-          git add state.json subscribers.enc
-          if ! git diff --cached --quiet; then
-            git config user.name "svitlo-bot"
-            git config user.email "svitlo-bot@users.noreply.github.com"
-            git commit -m "Оновлено стан графіка"
-            git push
-          fi
+          git config user.name "svitlo-bot"
+          git config user.email "svitlo-bot@users.noreply.github.com"
+          end=$(( $(date +%s) + 55*60 ))
+          while :; do
+            echo "=== Перевірка $(TZ=Europe/Kyiv date +%H:%M) ==="
+            python check.py
+            git add state.json subscribers.enc
+            if ! git diff --cached --quiet; then
+              git commit -q -m "Оновлено стан графіка"
+              git pull -q --rebase && git push -q || echo "Не вдалося зберегти стан"
+            fi
+            [ $(( $(date +%s) + 300 )) -lt $end ] || break
+            sleep 300
+          done
