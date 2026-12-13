@@ -248,6 +248,25 @@ def send_one(chat_id, text, markup=None):
     return resp.ok
 
 
+def subscribers_text(subs):
+    lines = [f"👥 Підписників: {len(subs['ids'])}"]
+    for i, cid in enumerate(subs["ids"], 1):
+        name = f"id {cid}"
+        try:
+            r = tg("getChat", chat_id=cid)
+            if r.ok:
+                c = r.json().get("result", {})
+                name = " ".join(x for x in (c.get("first_name"), c.get("last_name")) if x) or name
+                if c.get("username"):
+                    name += f" (@{c['username']})"
+        except Exception:
+            pass
+        if cid == owner_id():
+            name += " — власник"
+        lines.append(f"{i}. {name}")
+    return "\n".join(lines)
+
+
 def process_updates(subs):
     """Обробляє /start і /stop. Повертає список нових підписників."""
     params = {"timeout": 0, "allowed_updates": ["message"]}
@@ -266,6 +285,10 @@ def process_updates(subs):
             continue
         cid = str(chat["id"])
         text = (msg.get("text") or "").strip().lower()
+        if text.startswith("/subscribers"):
+            if cid == owner_id():  # команда лише для власника
+                send_one(cid, subscribers_text(subs))
+            continue
         if text.startswith("/start") or "підписатися" in text and "від" not in text:
             if cid not in subs["ids"]:
                 subs["ids"].append(cid)
@@ -407,6 +430,12 @@ def setup_bot():
             {"command": "stop", "description": "Відписатися"},
         ]}),
     ]
+    if owner_id():  # окреме меню для власника з командою /subscribers
+        calls.append(("setMyCommands", {"scope": {"type": "chat", "chat_id": owner_id()}, "commands": [
+            {"command": "start", "description": "Підписатися на графік"},
+            {"command": "stop", "description": "Відписатися"},
+            {"command": "subscribers", "description": "Список підписників (лише для вас)"},
+        ]}))
     for method, params in calls:
         resp = tg(method, **params)
         print(method, "OK" if resp.ok else f"HTTP {resp.status_code}")
