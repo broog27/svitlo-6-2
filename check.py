@@ -295,6 +295,7 @@ def main():
     days = [today, today + timedelta(days=1)]
 
     subs = load_subs()
+    subs_before = json.loads(json.dumps(subs))
     joined = process_updates(subs)
 
     current = fetch()
@@ -326,7 +327,8 @@ def main():
             "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться. Відписатися: /stop"
         ], force=True))
 
-    save_subs(subs)
+    if subs != subs_before:  # не перезаписуємо файл без потреби
+        save_subs(subs)
     if current:
         state.update(current)
     cutoff = (today - timedelta(days=1)).isoformat()

@@ -1,7 +1,7 @@
 name: Графік відключень 6.2
 
 # GitHub часто запускає розклад із запізненням до години,
-# тому кожен запуск сам перевіряє графік кожні 5 хвилин протягом ~55 хвилин.
+# тому кожен запуск сам перевіряє графік кожні 5 хвилин протягом ~6 годин.
 on:
   schedule:
     - cron: "*/10 * * * *"
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +39,7 @@ jobs:
         run: |
           git config user.name "svitlo-bot"
           git config user.email "svitlo-bot@users.noreply.github.com"
-          end=$(( $(date +%s) + 55*60 ))
+          end=$(( $(date +%s) + 350*60 ))
           while :; do
             echo "=== Перевірка $(TZ=Europe/Kyiv date +%H:%M) ==="
             python check.py
