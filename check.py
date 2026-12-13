@@ -161,6 +161,8 @@ def fetch():
         key = datetime.strptime(item["date"], "%d.%m.%Y").date().isoformat()
         result[key] = {"queue": item["queue"], "outages": outages(halves)}
         print(f"{key}: черга {item['queue']}: {result[key]['outages'] or 'без відключень'}")
+    if raw and not result:
+        raise RuntimeError("графіки на сторінці є, але жоден не вдалося розібрати")
     return result
 
 
@@ -342,9 +344,41 @@ def main():
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
 
 
-if __name__ == "__main__":
+HEALTH_FILE = Path(__file__).with_name("health.json")
+ALERT_AFTER = 6  # 6 невдалих перевірок поспіль ≈ 30 хвилин
+
+
+def owner_id():
+    ids = [c.strip() for c in os.environ.get("TELEGRAM_CHAT_ID", "").split(",") if c.strip()]
+    return ids[0] if ids else None
+
+
+def run_with_health():
+    health = json.loads(HEALTH_FILE.read_text()) if HEALTH_FILE.exists() else {}
+    before = dict(health)
+    now = datetime.now(KYIV).strftime("%d.%m %H:%M")
     try:
         main()
+        if health.get("alerted") and owner_id():
+            send_one(owner_id(), f"✅ Бот графіків знову працює (з {now}). Проблему, що почалася {health.get('since')}, вирішено.")
+        health = {}
     except Exception as exc:  # не валимо workflow через тимчасову помилку
         print("Помилка:", type(exc).__name__, exc)
-        sys.exit(0)
+        health["fails"] = health.get("fails", 0) + 1
+        health.setdefault("since", now)
+        if health["fails"] >= ALERT_AFTER and not health.get("alerted") and owner_id():
+            try:
+                send_one(owner_id(),
+                    "⚠️ Бот графіків не може отримати графік з порталу Тернопільобленерго "
+                    f"з {health['since']}. Поки це не вирішено, перевіряйте графік вручну.\n"
+                    f"Причина: {type(exc).__name__}")
+                health["alerted"] = True
+            except Exception as exc2:
+                print("Не вдалося надіслати попередження:", type(exc2).__name__)
+    if health != before:
+        HEALTH_FILE.write_text(json.dumps(health, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    run_with_health()
+    sys.exit(0)

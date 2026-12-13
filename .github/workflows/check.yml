@@ -43,7 +43,7 @@ jobs:
           while :; do
             echo "=== Перевірка $(TZ=Europe/Kyiv date +%H:%M) ==="
             python check.py
-            git add state.json subscribers.enc
+            git add state.json subscribers.enc health.json 2>/dev/null; git add state.json subscribers.enc
             if ! git diff --cached --quiet; then
               git commit -q -m "Оновлено стан графіка"
               git pull -q --rebase && git push -q || echo "Не вдалося зберегти стан"
