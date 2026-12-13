@@ -37,6 +37,7 @@ jobs:
           ADDRESS_STREET: ${{ secrets.ADDRESS_STREET }}
           ADDRESS_HOUSE: ${{ secrets.ADDRESS_HOUSE }}
         run: |
+          python check.py --setup
           git config user.name "svitlo-bot"
           git config user.email "svitlo-bot@users.noreply.github.com"
           end=$(( $(date +%s) + 350*60 ))

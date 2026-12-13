@@ -230,8 +230,19 @@ def tg(method, **params):
     return requests.post(f"https://api.telegram.org/bot{token}/{method}", json=params, timeout=30)
 
 
-def send_one(chat_id, text):
-    resp = tg("sendMessage", chat_id=chat_id, text=text, disable_web_page_preview=True)
+BTN_SUB = "▶️ Підписатися"
+BTN_UNSUB = "⏹ Відписатися"
+
+
+def keyboard(button):
+    return {"keyboard": [[{"text": button}]], "resize_keyboard": True, "is_persistent": True}
+
+
+def send_one(chat_id, text, markup=None):
+    params = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    if markup:
+        params["reply_markup"] = markup
+    resp = tg("sendMessage", **params)
     if not resp.ok:
         print(f"Не вдалося надіслати одному з отримувачів: HTTP {resp.status_code}")
     return resp.ok
@@ -255,14 +266,19 @@ def process_updates(subs):
             continue
         cid = str(chat["id"])
         text = (msg.get("text") or "").strip().lower()
-        if text.startswith("/start"):
+        if text.startswith("/start") or "підписатися" in text and "від" not in text:
             if cid not in subs["ids"]:
                 subs["ids"].append(cid)
                 joined.append(cid)
-        elif text.startswith("/stop"):
-            if cid in subs["ids"]:
+            elif cid not in joined:
+                send_one(cid, "✅ Ви вже підписані на графіки.", keyboard(BTN_UNSUB))
+        elif text.startswith("/stop") or "відписатися" in text:
+            if cid in subs["ids"] and cid != owner_id():
                 subs["ids"].remove(cid)
-                send_one(cid, "🔕 Ви відписалися від графіків. Щоб підписатися знову, надішліть /start")
+                if cid in joined:
+                    joined.remove(cid)
+                send_one(cid, "🔕 Ви відписалися від графіків. Щоб підписатися знову, натисніть кнопку нижче.",
+                         keyboard(BTN_SUB))
     print(f"Підписників: {len(subs['ids'])}, нових: {len(joined)}")
     return joined
 
@@ -332,8 +348,8 @@ def main():
 
     for cid in joined:
         send_one(cid, build_message(days, today, current, [
-            "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться. Відписатися: /stop"
-        ], force=True))
+            "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться."
+        ], force=True), keyboard(BTN_UNSUB))
 
     if subs != subs_before:  # не перезаписуємо файл без потреби
         save_subs(subs)
@@ -379,6 +395,29 @@ def run_with_health():
         HEALTH_FILE.write_text(json.dumps(health, ensure_ascii=False) + "\n")
 
 
+def setup_bot():
+    """Опис бота, який нові люди бачать до натискання «Старт», і меню команд."""
+    calls = [
+        ("setMyDescription", {"description":
+            "⚡ Графік відключень світла: Заліщики, черга 6.2 (дані Тернопільобленерго).\n\n"
+            "Натисніть «Старт» внизу — і бот надсилатиме графік, щойно він з'явиться або зміниться."}),
+        ("setMyShortDescription", {"short_description": "Графік відключень світла: Заліщики, черга 6.2"}),
+        ("setMyCommands", {"commands": [
+            {"command": "start", "description": "Підписатися на графік"},
+            {"command": "stop", "description": "Відписатися"},
+        ]}),
+    ]
+    for method, params in calls:
+        resp = tg(method, **params)
+        print(method, "OK" if resp.ok else f"HTTP {resp.status_code}")
+
+
 if __name__ == "__main__":
+    if "--setup" in sys.argv:
+        try:
+            setup_bot()
+        except Exception as exc:
+            print("Налаштування бота:", type(exc).__name__)
+        sys.exit(0)
     run_with_health()
     sys.exit(0)
