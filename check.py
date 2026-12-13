@@ -25,7 +25,8 @@ CITY_OPTION = "Заліщицька ОТГ"
 CITY_NAME = "Заліщики"
 KYIV = ZoneInfo("Europe/Kyiv")
 STATE_FILE = Path(__file__).with_name("state.json")
-DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
+DAYS = ["Понеділок", "Вівторок", "Середа", "Четвер", "П'ятниця", "Субота", "Неділя"]
+DAYS_ON = ["понеділок", "вівторок", "середу", "четвер", "п'ятницю", "суботу", "неділю"]
 
 ON, OFF, MAYBE = "on", "off", "maybe"
 HALF_CODE = {"0": ON, "1": OFF, "10": MAYBE}
@@ -164,7 +165,11 @@ def fetch():
 
 
 def label(day):
-    return f"{DAYS[day.weekday()]} {day.strftime('%d.%m')}"
+    return f"{DAYS[day.weekday()]}, {day.strftime('%d.%m')}"
+
+
+def label_on(day):
+    return f"{DAYS_ON[day.weekday()]} {day.strftime('%d.%m')}"
 
 
 def describe(entry):
@@ -173,8 +178,8 @@ def describe(entry):
     return ", ".join(f"{s}–{e}" for s, e, _, _ in entry["outages"])
 
 
-def day_block(title, day, entry):
-    lines = [f"📅 {title}, {label(day)}"]
+def day_block(day, entry):
+    lines = [f"📅 {label(day)}"]
     if entry is None:
         lines.append("⏳ Графік ще не опублікований")
     elif not entry["outages"]:
@@ -271,17 +276,18 @@ def build_message(days, today, current, notes, force=False):
     if entry:
         left = [o for o in entry["outages"] if o[3] > now]
         if left:
-            blocks.append(day_block("Сьогодні", days[0], {**entry, "outages": left}))
+            blocks.append(day_block(days[0], {**entry, "outages": left}))
 
     tomorrow = current.get(days[1].isoformat())
     if tomorrow is not None:  # графік на завтра показуємо, лише коли він уже є
-        blocks.append(day_block("Завтра", days[1], tomorrow))
+        blocks.append(day_block(days[1], tomorrow))
 
-    shown = [n for n in notes if ("на сьогодні" not in n) or any(b.startswith("📅 Сьогодні") for b in blocks)]
+    today_shown = any(b.startswith(f"📅 {label(days[0])}") for b in blocks)
+    shown = [n for n in notes if label_on(days[0]) not in n or today_shown]
     if not blocks:
         if not force:
             return None
-        blocks.append("✅ Сьогодні більше відключень немає, графіка на завтра ще немає")
+        blocks.append(f"✅ До кінця дня ({label(days[0])}) відключень більше немає, графіка на {label_on(days[1])} ще немає")
 
     parts = [f"⚡ {CITY_NAME}, черга {queue}"] + blocks
     if shown:
@@ -307,7 +313,7 @@ def main():
         if new is None:
             continue
         old = state.get(key)
-        when = "сьогодні" if day == today else "завтра"
+        when = label_on(day)
         if not isinstance(old, dict):
             changes.append(f"З'явився графік на {when}")
         elif old != new:
