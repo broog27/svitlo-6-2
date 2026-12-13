@@ -52,5 +52,11 @@ jobs:
               git pull -q --rebase && git push -q || echo "Не вдалося зберегти стан"
             fi
             [ $(( $(date +%s) + 300 )) -lt $end ] || break
-            sleep 300
+            # між перевірками порталу бот одразу відповідає на команди
+            python check.py --listen 290
+            git add subscribers.enc
+            if ! git diff --cached --quiet; then
+              git commit -q -m "Оновлено підписників"
+              git pull -q --rebase && git push -q || echo "Не вдалося зберегти підписників"
+            fi
           done

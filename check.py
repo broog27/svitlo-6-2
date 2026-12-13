@@ -227,7 +227,8 @@ def save_subs(data):
 
 def tg(method, **params):
     token = os.environ["TELEGRAM_BOT_TOKEN"].strip()
-    return requests.post(f"https://api.telegram.org/bot{token}/{method}", json=params, timeout=30)
+    wait = params.get("timeout", 0) if method == "getUpdates" else 0
+    return requests.post(f"https://api.telegram.org/bot{token}/{method}", json=params, timeout=30 + wait)
 
 
 BTN_SUB = "▶️ Підписатися"
@@ -267,9 +268,10 @@ def subscribers_text(subs):
     return "\n".join(lines)
 
 
-def process_updates(subs):
-    """Обробляє /start і /stop. Повертає список нових підписників."""
-    params = {"timeout": 0, "allowed_updates": ["message"]}
+def process_updates(subs, wait=0):
+    """Обробляє /start, /stop і /subscribers. Повертає список нових підписників.
+    wait > 0 — чекати нових повідомлень до wait секунд (довге опитування)."""
+    params = {"timeout": wait, "allowed_updates": ["message"]}
     if subs["offset"]:
         params["offset"] = subs["offset"] + 1
     resp = tg("getUpdates", **params)
@@ -302,7 +304,8 @@ def process_updates(subs):
                     joined.remove(cid)
                 send_one(cid, "🔕 Ви відписалися від графіків. Щоб підписатися знову, натисніть кнопку нижче.",
                          keyboard(BTN_SUB))
-    print(f"Підписників: {len(subs['ids'])}, нових: {len(joined)}")
+    if joined or not wait:
+        print(f"Підписників: {len(subs['ids'])}, нових: {len(joined)}")
     return joined
 
 
@@ -418,6 +421,32 @@ def run_with_health():
         HEALTH_FILE.write_text(json.dumps(health, ensure_ascii=False) + "\n")
 
 
+def listen(seconds):
+    """Між перевірками порталу одразу відповідає на команди в Telegram."""
+    import time
+    deadline = time.time() + seconds
+    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    subs = load_subs()
+    before = json.loads(json.dumps(subs))
+    today = datetime.now(KYIV).date()
+    days = [today, today + timedelta(days=1)]
+    current = {k: v for k, v in state.items() if isinstance(v, dict)}
+    while (left := deadline - time.time()) > 5:
+        try:
+            joined = process_updates(subs, wait=int(min(50, left - 2)))
+        except Exception as exc:
+            print("Очікування команд:", type(exc).__name__)
+            time.sleep(10)
+            continue
+        for cid in joined:
+            send_one(cid, build_message(days, today, current, [
+                "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться."
+            ], force=True), keyboard(BTN_UNSUB))
+        if subs != before:
+            save_subs(subs)
+            before = json.loads(json.dumps(subs))
+
+
 def setup_bot():
     """Опис бота, який нові люди бачать до натискання «Старт», і меню команд."""
     calls = [
@@ -442,6 +471,12 @@ def setup_bot():
 
 
 if __name__ == "__main__":
+    if "--listen" in sys.argv:
+        try:
+            listen(int(sys.argv[sys.argv.index("--listen") + 1]))
+        except Exception as exc:
+            print("Очікування команд:", type(exc).__name__)
+        sys.exit(0)
     if "--setup" in sys.argv:
         try:
             setup_bot()
