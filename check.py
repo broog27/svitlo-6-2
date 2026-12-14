@@ -188,10 +188,9 @@ def day_block(day, entry):
         lines.append("✅ Відключень немає")
     else:
         for s, e, ms, me in entry["outages"]:
-            line = f"🔴 {s} – {e}"
-            if (ms, me) != (s, e):
-                line += f"  (можливо {ms} – {me})"
-            lines.append(line)
+            start = s if ms == s else f"{ms}–{s}"
+            end = e if me == e else f"{e}–{me}"
+            lines.append(f"🔴 з {start} до {end}")
     return "\n".join(lines)
 
 
