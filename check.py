@@ -208,12 +208,13 @@ def _fernet():
 
 def load_subs():
     owner = [c.strip() for c in os.environ.get("TELEGRAM_CHAT_ID", "").split(",") if c.strip()]
-    data = {"ids": [], "offset": 0}
+    data = {"ids": [], "offset": 0, "last": {}}
     if SUBS_FILE.exists():
         try:
             data = json.loads(_fernet().decrypt(SUBS_FILE.read_bytes()))
         except Exception as exc:
             print("Не вдалося прочитати список підписників:", type(exc).__name__)
+    data.setdefault("last", {})
     for c in owner:
         if c not in data["ids"]:
             data["ids"].append(c)
@@ -245,7 +246,27 @@ def send_one(chat_id, text, markup=None):
     resp = tg("sendMessage", **params)
     if not resp.ok:
         print(f"Не вдалося надіслати одному з отримувачів: HTTP {resp.status_code}")
-    return resp.ok
+        return None
+    try:
+        return resp.json()["result"]["message_id"]
+    except Exception:
+        return True
+
+
+def send_schedule(subs, chat_id, text, markup=None):
+    """Надсилає графік і видаляє попереднє повідомлення з графіком у цьому чаті,
+    щоб у чаті завжди був лише актуальний графік."""
+    last = subs.setdefault("last", {})
+    old = last.get(chat_id)
+    new = send_one(chat_id, text, markup)
+    if isinstance(new, int) and not isinstance(new, bool):
+        last[chat_id] = new
+        if old and old != new:
+            try:
+                tg("deleteMessage", chat_id=chat_id, message_id=old)
+            except Exception:
+                pass  # старе повідомлення могло вже зникнути — не страшно
+    return new
 
 
 def subscribers_text(subs):
@@ -299,6 +320,7 @@ def process_updates(subs, wait=0):
         elif text.startswith("/stop") or "відписатися" in text:
             if cid in subs["ids"] and cid != owner_id():
                 subs["ids"].remove(cid)
+                subs.get("last", {}).pop(cid, None)
                 if cid in joined:
                     joined.remove(cid)
                 send_one(cid, "🔕 Ви відписалися від графіків. Щоб підписатися знову, натисніть кнопку нижче.",
@@ -366,13 +388,13 @@ def main():
     if text:
         for cid in subs["ids"]:
             if cid not in joined:
-                send_one(cid, text)
+                send_schedule(subs, cid, text)
         print("Надіслано:", "; ".join(changes))
     else:
         print("Нових змін для показу немає" if changes else "Змін немає")
 
     for cid in joined:
-        send_one(cid, build_message(days, today, current, [
+        send_schedule(subs, cid, build_message(days, today, current, [
             "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться."
         ], force=True), keyboard(BTN_UNSUB))
 
@@ -438,7 +460,7 @@ def listen(seconds):
             time.sleep(10)
             continue
         for cid in joined:
-            send_one(cid, build_message(days, today, current, [
+            send_schedule(subs, cid, build_message(days, today, current, [
                 "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться."
             ], force=True), keyboard(BTN_UNSUB))
         if subs != before:
