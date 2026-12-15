@@ -131,6 +131,14 @@ def fetch():
                 api_log.append(f"{resp.status} {path} age={h.get('age', '-')} "
                                f"cache={h.get('cf-cache-status') or h.get('x-cache') or '-'}")
         page.on("response", on_response)
+
+        # Сервер обленерго (Cloudflare) часом кілька хвилин віддає збережену копію
+        # графіка. Унікальний параметр у запиті графіка змушує взяти свіжі дані.
+        def fresh(route):
+            url = route.request.url
+            sep = "&" if "?" in url else "?"
+            route.continue_(url=f"{url}{sep}_={int(datetime.now().timestamp())}")
+        page.route(re.compile(r".*/api/a_gpv_g.*"), fresh)
         page.goto(PORTAL, wait_until="networkidle", timeout=60000)
 
         boxes = page.get_by_role("combobox")
