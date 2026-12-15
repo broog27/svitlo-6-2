@@ -120,10 +120,7 @@ def fetch():
     house = os.environ["ADDRESS_HOUSE"].strip()
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        # Просимо сервер не віддавати збережену (застарілу) копію даних
-        context = browser.new_context(locale="uk-UA", extra_http_headers={
-            "Cache-Control": "no-cache, no-store", "Pragma": "no-cache"})
-        page = context.new_page()
+        page = browser.new_page(locale="uk-UA")
         api_log = []
 
         def on_response(resp):
