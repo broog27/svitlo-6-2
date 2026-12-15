@@ -1,0 +1,28 @@
+name: Діагностика порталу
+
+# Разова перевірка: лише читає портал і друкує, що бачить. Нічого не надсилає і не зберігає.
+on:
+  workflow_dispatch:
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          pip install requests playwright cryptography
+          python -m playwright install --with-deps chromium
+      - env:
+          ADDRESS_STREET: ${{ secrets.ADDRESS_STREET }}
+          ADDRESS_HOUSE: ${{ secrets.ADDRESS_HOUSE }}
+          DEBUG_API: "1"
+        run: |
+          for i in 1 2 3; do
+            echo "=== Спроба $i $(TZ=Europe/Kyiv date +%H:%M:%S) ==="
+            python -c "import check; check.fetch()" || true
+            sleep 20
+          done

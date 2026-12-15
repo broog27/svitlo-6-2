@@ -36,11 +36,12 @@ EXTRACT_JS = r"""
 () => {
   const out = [];
   for (const grid of document.querySelectorAll('[role="grid"]')) {
-    let box = grid.parentElement, date = null, queue = null;
+    let box = grid.parentElement, date = null, queue = null, asof = null;
     while (box && !date) {
       const m = box.innerText.match(/(\d{2}\.\d{2}\.\d{4})/);
       const q = box.innerText.match(/Черга\s*([\d.]+)/);
-      if (m) { date = m[1]; queue = q ? q[1] : null; }
+      const a = box.innerText.match(/станом на:?\s*([\d.]+\s+[\d:]+)/);
+      if (m) { date = m[1]; queue = q ? q[1] : null; asof = a ? a[1] : null; }
       box = box.parentElement;
     }
     const cells = [];
@@ -52,7 +53,7 @@ EXTRACT_JS = r"""
         text: (c.innerText || '').replace(/\s+/g, ' ').trim(),
       });
     }
-    out.push({date, queue, cells});
+    out.push({date, queue, asof, cells});
   }
   return out;
 }
@@ -119,7 +120,20 @@ def fetch():
     house = os.environ["ADDRESS_HOUSE"].strip()
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(locale="uk-UA")
+        # Просимо сервер не віддавати збережену (застарілу) копію даних
+        context = browser.new_context(locale="uk-UA", extra_http_headers={
+            "Cache-Control": "no-cache, no-store", "Pragma": "no-cache"})
+        page = context.new_page()
+        api_log = []
+
+        def on_response(resp):
+            if resp.request.resource_type in ("xhr", "fetch"):
+                h = resp.headers
+                # без параметрів і номерів, щоб у публічний журнал не потрапила адреса
+                path = re.sub(r"\d+", "#", resp.url.split("?")[0].replace("https://", ""))
+                api_log.append(f"{resp.status} {path} age={h.get('age', '-')} "
+                               f"cache={h.get('cf-cache-status') or h.get('x-cache') or '-'}")
+        page.on("response", on_response)
         page.goto(PORTAL, wait_until="networkidle", timeout=60000)
 
         boxes = page.get_by_role("combobox")
@@ -147,8 +161,16 @@ def fetch():
                 print("Графіки за адресою не застосовуються")
                 return {}
             raise
-        page.wait_for_timeout(1500)
+        # Дочекатися, поки сторінка довантажить усі дані (не лише першу таблицю)
+        try:
+            page.wait_for_load_state("networkidle", timeout=20000)
+        except Exception:
+            pass
+        page.wait_for_timeout(3000)
         raw = page.evaluate(EXTRACT_JS)
+        if os.environ.get("DEBUG_API"):
+            for line in api_log[-12:]:
+                print("API:", line)
         browser.close()
 
     result = {}
@@ -160,7 +182,7 @@ def fetch():
             continue
         key = datetime.strptime(item["date"], "%d.%m.%Y").date().isoformat()
         result[key] = {"queue": item["queue"], "outages": outages(halves)}
-        print(f"{key}: черга {item['queue']}: {result[key]['outages'] or 'без відключень'}")
+        print(f"{key}: черга {item['queue']} (станом на {item.get('asof')}): {result[key]['outages'] or 'без відключень'}")
     if raw and not result:
         raise RuntimeError("графіки на сторінці є, але жоден не вдалося розібрати")
     return result
