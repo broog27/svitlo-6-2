@@ -164,7 +164,7 @@ def fetch():
             browser.close()
             if "не застосовуються графіки" in text:
                 print("Графіки за адресою не застосовуються")
-                return {}
+                return {"__no_schedule__": True}
             raise
         # Дочекатися, поки сторінка довантажить усі дані (не лише першу таблицю)
         try:
@@ -364,11 +364,15 @@ def build_message(days, today, current, notes, force=False):
     now = datetime.now(KYIV).strftime("%H:%M")
     blocks = []
 
+    today_changed = any(label_on(days[0]) in n for n in notes)
     entry = current.get(days[0].isoformat())
     if entry:
         left = [o for o in entry["outages"] if o[3] > now]
         if left:
             blocks.append(day_block(days[0], {**entry, "outages": left}))
+        elif today_changed:
+            # відключення на сьогодні скасували або вони вже минули — про це теж треба сказати
+            blocks.append(f"📅 {label(days[0])}\n✅ Більше відключень сьогодні немає")
 
     tomorrow = current.get(days[1].isoformat())
     if tomorrow is not None:  # графік на завтра показуємо, лише коли він уже є
@@ -397,6 +401,11 @@ def main():
     joined = process_updates(subs)
 
     current = fetch()
+    if current.pop("__no_schedule__", False):
+        # Портал каже, що графіки зараз не застосовуються: на сьогодні відключень немає
+        key = today.isoformat()
+        prev = state.get(key)
+        current = {key: {"queue": prev.get("queue") if isinstance(prev, dict) else None, "outages": []}} if isinstance(prev, dict) else {}
 
     changes = []
     for day in days:
@@ -409,7 +418,12 @@ def main():
         if not isinstance(old, dict):
             changes.append(f"З'явився графік на {when}")
         elif old != new:
-            changes.append(f"Змінився графік на {when} (було: {describe(old)})")
+            removed = [o for o in old.get("outages", []) if o not in new["outages"]]
+            if removed and all(o in old.get("outages", []) for o in new["outages"]):
+                gone = ", ".join(f"{o[0]}–{o[1]}" for o in removed)
+                changes.append(f"Скасовано відключення на {when}: {gone}")
+            else:
+                changes.append(f"Змінився графік на {when} (було: {describe(old)})")
 
     text = build_message(days, today, current, changes) if changes else None
     if text:
