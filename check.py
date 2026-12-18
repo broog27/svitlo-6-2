@@ -241,6 +241,7 @@ def load_subs():
             data = json.loads(_fernet().decrypt(SUBS_FILE.read_bytes()))
         except Exception as exc:
             print("Не вдалося прочитати список підписників:", type(exc).__name__)
+            data["_broken"] = True  # не перезаписувати файл, щоб не втратити підписників
     data.setdefault("last", {})
     for c in owner:
         if c not in data["ids"]:
@@ -249,6 +250,9 @@ def load_subs():
 
 
 def save_subs(data):
+    if data.get("_broken"):
+        print("Список підписників не збережено: файл пошкоджений")
+        return
     SUBS_FILE.write_bytes(_fernet().encrypt(json.dumps(data).encode()))
 
 

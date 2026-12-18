@@ -47,14 +47,14 @@ jobs:
           end=$(( $(date +%s) + 350*60 ))
           while :; do
             echo "=== Перевірка $(TZ=Europe/Kyiv date +%H:%M) ==="
-            git pull -q --rebase || echo "Не вдалося оновити стан з репозиторію"
+            git pull -q --rebase -X theirs || { git rebase --abort 2>/dev/null || true; echo "Не вдалося оновити стан з репозиторію"; }
             python check.py
             git add state.json subscribers.enc
             # health.json з'являється лише після збою, тож додаємо його, тільки коли він є
             [ ! -f health.json ] || git add health.json
             if ! git diff --cached --quiet; then
               git commit -q -m "Оновлено стан графіка"
-              git pull -q --rebase && git push -q || echo "Не вдалося зберегти стан"
+              { git pull -q --rebase -X theirs && git push -q; } || { git rebase --abort 2>/dev/null || true; echo "Не вдалося зберегти стан"; }
             fi
             [ $(( $(date +%s) + 300 )) -lt $end ] || break
             # між перевірками порталу бот одразу відповідає на команди
@@ -62,6 +62,6 @@ jobs:
             git add subscribers.enc
             if ! git diff --cached --quiet; then
               git commit -q -m "Оновлено підписників"
-              git pull -q --rebase && git push -q || echo "Не вдалося зберегти підписників"
+              { git pull -q --rebase -X theirs && git push -q; } || { git rebase --abort 2>/dev/null || true; echo "Не вдалося зберегти підписників"; }
             fi
           done
