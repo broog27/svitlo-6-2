@@ -20,6 +20,10 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Найсвіжіший стан гілки на момент старту, а не той, що був,
+          # коли запуск ставили в чергу (інакше бот бере застарілий state.json)
+          ref: main
 
       - uses: actions/setup-python@v5
         with:
@@ -43,6 +47,7 @@ jobs:
           end=$(( $(date +%s) + 350*60 ))
           while :; do
             echo "=== Перевірка $(TZ=Europe/Kyiv date +%H:%M) ==="
+            git pull -q --rebase || echo "Не вдалося оновити стан з репозиторію"
             python check.py
             git add state.json subscribers.enc
             # health.json з'являється лише після збою, тож додаємо його, тільки коли він є
