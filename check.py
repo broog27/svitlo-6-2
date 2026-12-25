@@ -370,40 +370,6 @@ def process_updates(subs, wait=0):
     return joined
 
 
-def build_message(days, today, current, notes, force=False):
-    """Текст повідомлення або None, якщо показувати нічого.
-    Сьогоднішні відключення, які вже минули, не показуємо."""
-    queue = next((v["queue"] for v in current.values() if v.get("queue")), "?")
-    now = datetime.now(KYIV).strftime("%H:%M")
-    blocks = []
-
-    today_changed = any(label_on(days[0]) in n for n in notes)
-    entry = current.get(days[0].isoformat())
-    if entry:
-        left = [o for o in entry["outages"] if o[3] > now]
-        if left:
-            blocks.append(day_block(days[0], {**entry, "outages": left}))
-        elif today_changed:
-            # відключення на сьогодні скасували або вони вже минули — про це теж треба сказати
-            blocks.append(f"📅 {label(days[0])}\n✅ Більше відключень сьогодні немає")
-
-    tomorrow = current.get(days[1].isoformat())
-    if tomorrow is not None:  # графік на завтра показуємо, лише коли він уже є
-        blocks.append(day_block(days[1], tomorrow))
-
-    today_shown = any(b.startswith(f"📅 {label(days[0])}") for b in blocks)
-    shown = [n for n in notes if label_on(days[0]) not in n or today_shown]
-    if not blocks:
-        if not force:
-            return None
-        blocks.append(f"✅ До кінця дня ({label(days[0])}) відключень більше немає, графіка на {label_on(days[1])} ще немає")
-
-    parts = [f"⚡ {CITY_NAME}, черга {queue}"] + blocks
-    if shown:
-        parts.append("\n".join(f"ℹ️ {n}" for n in shown))
-    return "\n\n".join(parts)
-
-
 WELCOME = "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться."
 
 
@@ -437,6 +403,40 @@ def send_welcome(subs, cid, days, current):
         subs["pending"][cid] = None
     else:
         subs["pending"].pop(cid, None)
+
+
+def build_message(days, today, current, notes, force=False):
+    """Текст повідомлення або None, якщо показувати нічого.
+    Сьогоднішні відключення, які вже минули, не показуємо."""
+    queue = next((v["queue"] for v in current.values() if v.get("queue")), "?")
+    now = datetime.now(KYIV).strftime("%H:%M")
+    blocks = []
+
+    today_changed = any(label_on(days[0]) in n for n in notes)
+    entry = current.get(days[0].isoformat())
+    if entry:
+        left = [o for o in entry["outages"] if o[3] > now]
+        if left:
+            blocks.append(day_block(days[0], {**entry, "outages": left}))
+        elif today_changed:
+            # відключення на сьогодні скасували або вони вже минули — про це теж треба сказати
+            blocks.append(f"📅 {label(days[0])}\n✅ Більше відключень сьогодні немає")
+
+    tomorrow = current.get(days[1].isoformat())
+    if tomorrow is not None:  # графік на завтра показуємо, лише коли він уже є
+        blocks.append(day_block(days[1], tomorrow))
+
+    today_shown = any(b.startswith(f"📅 {label(days[0])}") for b in blocks)
+    shown = [n for n in notes if label_on(days[0]) not in n or today_shown]
+    if not blocks:
+        if not force:
+            return None
+        blocks.append(f"✅ До кінця дня ({label(days[0])}) відключень більше немає, графіка на {label_on(days[1])} ще немає")
+
+    parts = [f"⚡ {CITY_NAME}, черга {queue}"] + blocks
+    if shown:
+        parts.append("\n".join(f"ℹ️ {n}" for n in shown))
+    return "\n\n".join(parts)
 
 
 def main():
