@@ -214,7 +214,6 @@ def test_no_schedules_cancels_todays_outages(telegram, portal):
     assert load_state() == {MON: entry()}
 
 
-@pytest.mark.xfail(strict=False, reason="Відома помилка: про скасування графіка на завтра бот не повідомляє")
 def test_no_schedules_cancels_tomorrows_outages(telegram, portal):
     save_state({MON: entry(), TUE: entry(MORNING)})
     portal({"__no_schedule__": True})
@@ -287,7 +286,6 @@ def test_schedule_is_sent_after_connection_is_restored(telegram, portal):
     assert load_health() == {}
 
 
-@pytest.mark.xfail(strict=False, reason="Відома помилка: після HTTP 5xx від Telegram графік губиться назавжди")
 def test_schedule_is_resent_after_telegram_server_error(telegram, portal):
     telegram.fail[("sendMessage", FRIEND)] = 500
     portal({MON: entry(MORNING)})
@@ -299,7 +297,6 @@ def test_schedule_is_resent_after_telegram_server_error(telegram, portal):
     assert len(telegram.sent(FRIEND)) == 1
 
 
-@pytest.mark.xfail(strict=False, reason="Відома помилка: обрив зв'язку посеред розсилки дублює повідомлення")
 def test_interrupted_delivery_does_not_duplicate_messages(telegram, portal):
     telegram.fail[("sendMessage", FRIEND)] = requests.ConnectionError("немає зв'язку")
     portal({MON: entry(MORNING)})
