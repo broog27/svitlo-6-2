@@ -406,10 +406,13 @@ def main():
 
     current = fetch()
     if current.pop("__no_schedule__", False):
-        # Портал каже, що графіки зараз не застосовуються: на сьогодні відключень немає
-        key = today.isoformat()
-        prev = state.get(key)
-        current = {key: {"queue": prev.get("queue") if isinstance(prev, dict) else None, "outages": []}} if isinstance(prev, dict) else {}
+        # Портал каже, що графіки зараз не застосовуються: відключень немає
+        # ні сьогодні, ні завтра (для днів, графік на які вже був відомий)
+        current = {}
+        for day in days:
+            prev = state.get(day.isoformat())
+            if isinstance(prev, dict):
+                current[day.isoformat()] = {"queue": prev.get("queue"), "outages": []}
 
     changes = []
     for day in days:
