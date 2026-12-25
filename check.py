@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -461,6 +462,14 @@ def owner_id():
     return ids[0] if ids else None
 
 
+def error_summary(exc):
+    """Тип помилки й рядок check.py, де вона сталася. Сам текст помилки не друкуємо:
+    Playwright і requests додають до нього селектори та URL з адресою, а журнал публічний."""
+    lines = [f.lineno for f in traceback.extract_tb(exc.__traceback__)
+             if Path(f.filename).name == Path(__file__).name]
+    return type(exc).__name__ + (f" (check.py, рядок {lines[-1]})" if lines else "")
+
+
 def run_with_health():
     health = json.loads(HEALTH_FILE.read_text()) if HEALTH_FILE.exists() else {}
     before = dict(health)
@@ -471,7 +480,7 @@ def run_with_health():
             send_one(owner_id(), f"✅ Бот графіків знову працює (з {now}). Проблему, що почалася {health.get('since')}, вирішено.")
         health = {}
     except Exception as exc:  # не валимо workflow через тимчасову помилку
-        print("Помилка:", type(exc).__name__, exc)
+        print("Помилка:", error_summary(exc))
         health["fails"] = health.get("fails", 0) + 1
         health.setdefault("since", now)
         if health["fails"] >= ALERT_AFTER and not health.get("alerted") and owner_id():
