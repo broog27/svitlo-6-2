@@ -244,6 +244,7 @@ def load_subs():
             print("Не вдалося прочитати список підписників:", type(exc).__name__)
             data["_broken"] = True  # не перезаписувати файл, щоб не втратити підписників
     data.setdefault("last", {})
+    data.setdefault("pending", {})
     for c in owner:
         if c not in data["ids"]:
             data["ids"].append(c)
@@ -272,13 +273,20 @@ def keyboard(button):
 
 
 def send_one(chat_id, text, markup=None):
+    """Повертає id повідомлення; None — Telegram відмовив (наприклад, бота заблоковано);
+    False — тимчасовий збій, варто спробувати ще раз. Через обрив зв'язку не падає."""
     params = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     if markup:
         params["reply_markup"] = markup
-    resp = tg("sendMessage", **params)
+    try:
+        resp = tg("sendMessage", **params)
+    except requests.RequestException as exc:
+        # лише назва помилки: в її тексті є адреса запиту з токеном
+        print("Не вдалося надіслати одному з отримувачів:", type(exc).__name__)
+        return False
     if not resp.ok:
         print(f"Не вдалося надіслати одному з отримувачів: HTTP {resp.status_code}")
-        return None
+        return False if resp.status_code == 429 or resp.status_code >= 500 else None
     try:
         return resp.json()["result"]["message_id"]
     except Exception:
@@ -353,6 +361,7 @@ def process_updates(subs, wait=0):
             if cid in subs["ids"] and cid != owner_id():
                 subs["ids"].remove(cid)
                 subs.get("last", {}).pop(cid, None)
+                subs.get("pending", {}).pop(cid, None)
                 if cid in joined:
                     joined.remove(cid)
                 send_one(cid, "🔕 Ви відписалися від графіків. Щоб підписатися знову, натисніть кнопку нижче.",
@@ -360,6 +369,41 @@ def process_updates(subs, wait=0):
     if joined or not wait:
         print(f"Підписників: {len(subs['ids'])}, нових: {len(joined)}")
     return joined
+
+
+WELCOME = "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться."
+
+
+def find_changes(days, before, current):
+    """Чим графік current відрізняється від before, словами."""
+    changes = []
+    for day in days:
+        key = day.isoformat()
+        new = current.get(key)
+        if new is None:
+            continue
+        old = before.get(key)
+        when = label_on(day)
+        if not isinstance(old, dict):
+            changes.append(f"З'явився графік на {when}")
+        elif old != new:
+            removed = [o for o in old.get("outages", []) if o not in new["outages"]]
+            if removed and all(o in old.get("outages", []) for o in new["outages"]):
+                gone = ", ".join(f"{o[0]}–{o[1]}" for o in removed)
+                changes.append(f"Скасовано відключення на {when}: {gone}")
+            else:
+                changes.append(f"Змінився графік на {when} (було: {describe(old)})")
+    return changes
+
+
+def send_welcome(subs, cid, days, current):
+    """Перше повідомлення новому підписнику. Якщо Telegram недоступний, його
+    надішле наступна перевірка (None у pending — людина ще нічого не отримала)."""
+    text = build_message(days, days[0], current, [WELCOME], force=True)
+    if send_schedule(subs, cid, text, keyboard(BTN_UNSUB)) is False:
+        subs["pending"][cid] = None
+    else:
+        subs["pending"].pop(cid, None)
 
 
 def build_message(days, today, current, notes, force=False):
@@ -403,46 +447,46 @@ def main():
 
     subs = load_subs()
     subs_before = json.loads(json.dumps(subs))
-    joined = process_updates(subs)
+    try:
+        joined = process_updates(subs)
+    except Exception as exc:  # збій Telegram не має зупиняти перевірку порталу
+        print("Не вдалося отримати команди з Telegram:", type(exc).__name__)
+        joined = []
 
     current = fetch()
     if current.pop("__no_schedule__", False):
-        # Портал каже, що графіки зараз не застосовуються: на сьогодні відключень немає
-        key = today.isoformat()
-        prev = state.get(key)
-        current = {key: {"queue": prev.get("queue") if isinstance(prev, dict) else None, "outages": []}} if isinstance(prev, dict) else {}
+        # Портал каже, що графіки зараз не застосовуються: відключень немає
+        # ні сьогодні, ні завтра (для днів, графік на які вже був відомий)
+        current = {}
+        for day in days:
+            prev = state.get(day.isoformat())
+            if isinstance(prev, dict):
+                current[day.isoformat()] = {"queue": prev.get("queue"), "outages": []}
 
-    changes = []
-    for day in days:
-        key = day.isoformat()
-        new = current.get(key)
-        if new is None:
-            continue
-        old = state.get(key)
-        when = label_on(day)
-        if not isinstance(old, dict):
-            changes.append(f"З'явився графік на {when}")
-        elif old != new:
-            removed = [o for o in old.get("outages", []) if o not in new["outages"]]
-            if removed and all(o in old.get("outages", []) for o in new["outages"]):
-                gone = ", ".join(f"{o[0]}–{o[1]}" for o in removed)
-                changes.append(f"Скасовано відключення на {when}: {gone}")
-            else:
-                changes.append(f"Змінився графік на {when} (було: {describe(old)})")
-
+    changes = find_changes(days, state, current)
     text = build_message(days, today, current, changes) if changes else None
+
+    # pending — кому через збій Telegram не дійшло попереднє повідомлення:
+    # {chat_id: графік, який людина бачила востаннє}. Їм пишемо, що змінилося відтоді.
+    pending = subs["pending"]
+    known = {k: v for k, v in {**state, **current}.items() if isinstance(v, dict)}
+    seen = {d.isoformat(): state[d.isoformat()] for d in days if d.isoformat() in state}
+    for cid in subs["ids"]:
+        if cid in joined or cid in pending and pending[cid] is None:
+            send_welcome(subs, cid, days, known)
+        elif cid in pending:
+            missed = find_changes(days, pending[cid], known)
+            retry = build_message(days, today, known, missed) if missed else None
+            if not retry or send_schedule(subs, cid, retry) is not False:
+                del pending[cid]
+        elif text and send_schedule(subs, cid, text) is False:
+            pending[cid] = seen
+    if pending:
+        print(f"Не доставлено через збій Telegram: {len(pending)}, повторимо наступного разу")
     if text:
-        for cid in subs["ids"]:
-            if cid not in joined:
-                send_schedule(subs, cid, text)
         print("Надіслано:", "; ".join(changes))
     else:
         print("Нових змін для показу немає" if changes else "Змін немає")
-
-    for cid in joined:
-        send_schedule(subs, cid, build_message(days, today, current, [
-            "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться."
-        ], force=True), keyboard(BTN_UNSUB))
 
     if subs != subs_before:  # не перезаписуємо файл без потреби
         save_subs(subs)
@@ -476,22 +520,21 @@ def run_with_health():
     now = datetime.now(KYIV).strftime("%d.%m %H:%M")
     try:
         main()
+        sent = True
         if health.get("alerted") and owner_id():
-            send_one(owner_id(), f"✅ Бот графіків знову працює (з {now}). Проблему, що почалася {health.get('since')}, вирішено.")
-        health = {}
+            sent = send_one(owner_id(), f"✅ Бот графіків знову працює (з {now}). Проблему, що почалася {health.get('since')}, вирішено.")
+        if sent is not False:  # інакше повідомимо про відновлення наступного разу
+            health = {}
     except Exception as exc:  # не валимо workflow через тимчасову помилку
         print("Помилка:", error_summary(exc))
         health["fails"] = health.get("fails", 0) + 1
         health.setdefault("since", now)
         if health["fails"] >= ALERT_AFTER and not health.get("alerted") and owner_id():
-            try:
-                send_one(owner_id(),
-                    "⚠️ Бот графіків не може отримати графік з порталу Тернопільобленерго "
-                    f"з {health['since']}. Поки це не вирішено, перевіряйте графік вручну.\n"
-                    f"Причина: {type(exc).__name__}")
-                health["alerted"] = True
-            except Exception as exc2:
-                print("Не вдалося надіслати попередження:", type(exc2).__name__)
+            sent = send_one(owner_id(),
+                "⚠️ Бот графіків не може отримати графік з порталу Тернопільобленерго "
+                f"з {health['since']}. Поки це не вирішено, перевіряйте графік вручну.\n"
+                f"Причина: {type(exc).__name__}")
+            health["alerted"] = sent is not False
     if health != before:
         HEALTH_FILE.write_text(json.dumps(health, ensure_ascii=False) + "\n")
 
@@ -514,9 +557,7 @@ def listen(seconds):
             time.sleep(10)
             continue
         for cid in joined:
-            send_schedule(subs, cid, build_message(days, today, current, [
-                "Ви підписалися на графіки. Повідомлення приходитимуть, коли графік з'явиться або зміниться."
-            ], force=True), keyboard(BTN_UNSUB))
+            send_welcome(subs, cid, days, current)
         if subs != before:
             save_subs(subs)
             before = json.loads(json.dumps(subs))
