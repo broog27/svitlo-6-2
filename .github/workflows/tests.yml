@@ -18,4 +18,4 @@ jobs:
           python-version: "3.12"
       - run: pip install requests playwright cryptography pytest
       - run: python -m py_compile check.py
-      - run: python -m pytest tests -v -rx
+      - run: python -m pytest tests -v -rxX
