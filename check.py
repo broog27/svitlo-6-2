@@ -245,6 +245,7 @@ def load_subs():
             data["_broken"] = True  # не перезаписувати файл, щоб не втратити підписників
     data.setdefault("last", {})
     data.setdefault("pending", {})
+    data.setdefault("info", {})
     for c in owner:
         if c not in data["ids"]:
             data["ids"].append(c)
@@ -299,6 +300,8 @@ def send_schedule(subs, chat_id, text, markup=None):
     last = subs.setdefault("last", {})
     old = last.get(chat_id)
     new = send_one(chat_id, text, markup)
+    if new:
+        subs["info"].setdefault(chat_id, {})["got"] = stamp()
     if isinstance(new, int) and not isinstance(new, bool):
         last[chat_id] = new
         if old and old != new:
@@ -309,23 +312,60 @@ def send_schedule(subs, chat_id, text, markup=None):
     return new
 
 
-def subscribers_text(subs):
-    lines = [f"👥 Підписників: {len(subs['ids'])}"]
-    for i, cid in enumerate(subs["ids"], 1):
-        name = f"id {cid}"
-        try:
-            r = tg("getChat", chat_id=cid)
-            if r.ok:
-                c = r.json().get("result", {})
-                name = " ".join(x for x in (c.get("first_name"), c.get("last_name")) if x) or name
-                if c.get("username"):
-                    name += f" (@{c['username']})"
-        except Exception:
-            pass
-        if cid == owner_id():
-            name += " — власник"
-        lines.append(f"{i}. {name}")
+def stamp():
+    return datetime.now(KYIV).strftime("%d.%m.%Y %H:%M")
+
+
+def delivery_status(cid):
+    """Чи може бот писати людині. Перевіряємо станом «друкує…»: повідомлення він не
+    надсилає, а якщо бота заблоковано, Telegram відповідає 403."""
+    try:
+        r = tg("sendChatAction", chat_id=cid, action="typing")
+    except requests.RequestException:
+        return "❔ не вдалося перевірити, чи доходять повідомлення"
+    if r.ok:
+        return "✅ повідомлення доходять"
+    if r.status_code == 403:
+        return "🚫 заблокував(-ла) бота або видалив(-ла) акаунт"
+    return "❔ не вдалося перевірити, чи доходять повідомлення"
+
+
+def subscriber_block(subs, number, cid):
+    name, bio = f"id {cid}", None
+    try:
+        r = tg("getChat", chat_id=cid)
+        if r.ok:
+            c = r.json().get("result", {})
+            name = " ".join(x for x in (c.get("first_name"), c.get("last_name")) if x) or name
+            if c.get("username"):
+                name += f" (@{c['username']})"
+            bio = c.get("bio")
+    except Exception:
+        pass
+    info = subs["info"].get(cid, {})
+    if cid == owner_id():
+        return f"{number}. {name} — власник"
+    lines = [f"{number}. {name}"]
+    if bio:
+        lines.append("📝 " + " ".join(bio.split()))
+    lines.append(f"📅 підписка: {info.get('since', 'дата невідома')}")
+    if info.get("got"):
+        lines.append(f"📨 останній графік: {info['got']}")
+    lines.append(delivery_status(cid))
     return "\n".join(lines)
+
+
+def send_subscribers(subs, chat_id):
+    """Список підписників для власника. Ділимо на частини: Telegram приймає до 4096 символів."""
+    text = f"👥 Підписників: {len(subs['ids'])}"
+    for i, cid in enumerate(subs["ids"], 1):
+        block = subscriber_block(subs, i, cid)
+        if len(text) + len(block) > 3500:
+            send_one(chat_id, text)
+            text = block
+        else:
+            text += "\n\n" + block
+    send_one(chat_id, text)
 
 
 def process_updates(subs, wait=0):
@@ -349,11 +389,12 @@ def process_updates(subs, wait=0):
         text = (msg.get("text") or "").strip().lower()
         if text.startswith("/subscribers"):
             if cid == owner_id():  # команда лише для власника
-                send_one(cid, subscribers_text(subs))
+                send_subscribers(subs, cid)
             continue
         if text.startswith("/start") or "підписатися" in text and "від" not in text:
             if cid not in subs["ids"]:
                 subs["ids"].append(cid)
+                subs["info"][cid] = {"since": stamp()}
                 joined.append(cid)
             elif cid not in joined:
                 send_one(cid, "✅ Ви вже підписані на графіки.", keyboard(BTN_UNSUB))
@@ -362,6 +403,7 @@ def process_updates(subs, wait=0):
                 subs["ids"].remove(cid)
                 subs.get("last", {}).pop(cid, None)
                 subs.get("pending", {}).pop(cid, None)
+                subs["info"].pop(cid, None)
                 if cid in joined:
                     joined.remove(cid)
                 send_one(cid, "🔕 Ви відписалися від графіків. Щоб підписатися знову, натисніть кнопку нижче.",
