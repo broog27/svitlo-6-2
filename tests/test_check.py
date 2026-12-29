@@ -42,6 +42,7 @@ class FakeTelegram:
         self.updates = []
         self.fail = {}  # (метод, chat_id або None) -> код HTTP або виняток
         self.message_id = 100
+        self.chats = {}  # chat_id -> профіль, який повертає getChat
 
     def post(self, url, json=None, timeout=None):
         assert url.startswith("https://api.telegram.org/bot")
@@ -56,6 +57,8 @@ class FakeTelegram:
         elif method == "sendMessage":
             self.message_id += 1
             result = {"message_id": self.message_id}
+        elif method == "getChat":
+            result = self.chats.get(json["chat_id"], {})
         else:
             result = True
         resp.json.return_value = {"ok": resp.ok, "result": result}
@@ -326,6 +329,51 @@ def test_subscribe_and_unsubscribe(telegram, portal):
     subs = check.load_subs()
     assert subs["ids"] == [OWNER, "1003"]  # власника не відписує
     assert subs["offset"] == 3
+
+
+def command(update_id, chat_id, text):
+    return {"update_id": update_id, "message": {"chat": {"id": int(chat_id), "type": "private"}, "text": text}}
+
+
+def test_owner_sees_subscriber_details(telegram, portal, capsys):
+    telegram.chats = {OWNER: {"first_name": "Власник"},
+                      FRIEND: {"first_name": "Давній"},
+                      "1003": {"first_name": "Нова", "username": "nova", "bio": "Живу\nтут"}}
+    telegram.fail[("sendChatAction", FRIEND)] = 403
+    telegram.updates = [command(1, "1003", "/start")]
+    portal({MON: entry(MORNING)})
+    check.run_with_health()
+    telegram.calls.clear()
+    telegram.updates = [command(2, OWNER, "/subscribers")]
+    check.run_with_health()
+
+    assert telegram.sent() == [
+        "👥 Підписників: 3\n\n"
+        "1. Власник — власник\n\n"
+        "2. Давній\n📅 підписка: дата невідома\n📨 останній графік: 14.12.2026 07:00\n"
+        "🚫 заблокував(-ла) бота або видалив(-ла) акаунт\n\n"
+        "3. Нова (@nova)\n📝 Живу тут\n📅 підписка: 14.12.2026 07:00\n"
+        "📨 останній графік: 14.12.2026 07:00\n✅ повідомлення доходять"]
+    assert "nova" not in capsys.readouterr().out
+
+
+def test_subscriber_list_is_only_for_owner(telegram, portal):
+    telegram.updates = [command(1, FRIEND, "/subscribers")]
+    portal({})
+    check.run_with_health()
+
+    assert telegram.sent() == []
+
+
+def test_long_subscriber_list_is_split(telegram):
+    ids = [OWNER] + [str(n) for n in range(2000, 2060)]
+    telegram.chats = {i: {"first_name": f"Ім'я {i}", "bio": "б" * 70} for i in ids}
+    check.send_subscribers({"ids": ids, "info": {}}, OWNER)
+
+    texts = telegram.sent(OWNER)
+    assert len(texts) > 1
+    assert all(len(t) <= 4096 for t in texts)
+    assert all("\n".join(texts).count(f"Ім'я {i}") == 1 for i in ids)
 
 
 # --- Читання порталу (підставний браузер) ---
